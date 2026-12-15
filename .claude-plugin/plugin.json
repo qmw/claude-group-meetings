@@ -1,6 +1,6 @@
 {
   "name": "group-meetings",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Group meetings between Claude Code sessions on the same machine: one session broadcasts, every joined session hears it and can reply.",
   "author": { "name": "qmw" },
   "repository": "https://github.com/qmw/group-meetings",

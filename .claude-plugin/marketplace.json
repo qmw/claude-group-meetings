@@ -9,7 +9,7 @@
       "name": "group-meetings",
       "source": "./",
       "description": "Group meetings between Claude Code sessions on the same machine.",
-      "version": "0.1.0"
+      "version": "0.2.0"
     }
   ]
 }

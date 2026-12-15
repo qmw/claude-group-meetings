@@ -1,51 +1,109 @@
 #!/usr/bin/env bash
-# End-to-end test of gm.py with three simulated sessions.
+# End-to-end tests of gm.py with simulated sessions (each gets its own session id).
 set -euo pipefail
-GM="python3 $(cd "$(dirname "$0")/.." && pwd)/skills/group-meeting/scripts/gm.py"
+GMPY="$(cd "$(dirname "$0")/.." && pwd)/skills/group-meeting/scripts/gm.py"
 export GM_HOME=$(mktemp -d)
-trap 'rm -rf "$GM_HOME"' EXIT
+trap 'rm -rf "$GM_HOME"; kill $(jobs -p) 2>/dev/null || true' EXIT
 fail() { echo "FAIL: $*"; exit 1; }
+# s <session> <gm args...>: run gm as that session (alive pid = this shell)
+s() { local sid=$1; shift; CLAUDE_CODE_SESSION_ID="sess-$sid" CLAUDE_PID=$$ python3 "$GMPY" "$@"; }
+ok() { echo "  ok - $*"; }
 
-$GM create standup --as alice --topic "API v2" >/dev/null
-$GM join standup --as bob --intro "backend" >/dev/null
-$GM join standup --as carol >/dev/null
-$GM join standup --as bob 2>/dev/null && fail "duplicate name accepted"
+# --- goal is mandatory
+s A create api --as alice 2>/dev/null && fail "created without a goal"
+s A create api --as alice --goal "Pick the v2 pagination format" >/dev/null
+s B join api --as bob --intro backend >/dev/null
+s C join api --as carol >/dev/null
+s D join api --as bob 2>/dev/null && fail "duplicate name accepted"
+ok "goal required, names unique"
 
-# drain join notices, then bob and carol wait in the background; alice broadcasts once.
-$GM read standup --as bob >/dev/null; $GM read standup --as carol >/dev/null
-$GM wait standup --as bob --settle 0.5 --timeout 10 >"$GM_HOME/bob.out" &  pb=$!
-$GM wait standup --as carol --settle 0.5 --timeout 10 >"$GM_HOME/carol.out" & pc=$!
+# --- one meeting per session
+s B create other --as bob --goal x 2>/dev/null && fail "session joined two meetings"
+s Z create other --as zed --goal "something else" >/dev/null
+s B join other --as bob 2>/dev/null && fail "session joined two meetings"
+s Z leave >/dev/null
+ok "one meeting per session"
+
+# --- broadcast reaches everyone; identity is inferred from the session
+s B read >/dev/null; s C read >/dev/null
+s B wait --settle 0.3 --timeout 10 >"$GM_HOME/b.out" & pb=$!
+s C wait --settle 0.3 --timeout 10 >"$GM_HOME/c.out" & pc=$!
 sleep 1
-$GM say standup --as alice "hello all" >/dev/null
+s A say "cursor or offset?" >/dev/null
 wait $pb $pc
-grep -q "alice:" "$GM_HOME/bob.out"   || fail "bob did not get broadcast"
-grep -q "hello all" "$GM_HOME/carol.out" || fail "carol did not get broadcast"
+grep -q "cursor or offset" "$GM_HOME/b.out" || fail "bob missed broadcast"
+grep -q "cursor or offset" "$GM_HOME/c.out" || fail "carol missed broadcast"
+ok "broadcast"
 
-# concurrent replies: ids unique and contiguous
-for i in $(seq 1 20); do $GM say standup --as bob "b$i" >/dev/null & $GM say standup --as carol "c$i" >/dev/null & done; wait
-ids=$(python3 -c "import json,sys;print(' '.join(str(json.loads(l)['id']) for l in open(sys.argv[1])))" "$GM_HOME/standup/log.jsonl")
-python3 - "$ids" <<'PY' || fail "message ids not unique/contiguous"
-import sys; ids=list(map(int,sys.argv[1].split())); assert ids==list(range(1,len(ids)+1)), ids
-PY
-n=$($GM read standup --as alice | grep -cE '^\[#[0-9]+ [0-9:]+\] (bob|carol):' || true); [ "$n" -eq 40 ] || fail "alice read $n, expected 40"
-$GM read standup --as alice | grep -q "no new messages" || fail "cursor not advanced"
+# --- private message
+s A say --to bob "psst" >/dev/null
+s C read | grep -q psst && fail "carol saw private message"
+s B read | grep -q psst || fail "bob missed private message"
+ok "private message"
 
-# private message
-$GM say standup --as alice --to bob "psst" >/dev/null
-$GM read standup --as carol | grep -q psst && fail "carol saw private message"
-$GM read standup --as bob | grep -q psst || fail "bob missed private message"
-
-# end wakes waiters and blocks further posts
-$GM wait standup --as carol --settle 0.2 --timeout 10 >"$GM_HOME/carol.out" & pc=$!
+# --- consensus: proposal passes when every participant agrees, which frees everyone
+s C wait --settle 0.2 --timeout 10 >"$GM_HOME/c.out" & pc=$!
 sleep 1
-$GM end standup --as bob 2>/dev/null && fail "non-chair ended meeting"
-$GM end standup --as alice --summary "ship it" >/dev/null
+s B propose "Use opaque cursors" >/dev/null
+s A agree >/dev/null
+s C object "what about totals?" >/dev/null
+s C agree | grep -q "MEETING OVER (resolved)" || fail "consensus did not resolve"
 wait $pc
-grep -q "MEETING ENDED" "$GM_HOME/carol.out" || fail "carol not told meeting ended"
-$GM say standup --as bob "late" 2>/dev/null && fail "posted after end"
+s A status | grep -q "not in a meeting" || fail "alice not freed"
+s B status | grep -q "not in a meeting" || fail "bob not freed"
+s A restart api --as alice 2>/dev/null && fail "resolved meeting restarted"
+ok "consensus resolves and frees sessions"
 
-# message cap
-$GM create capped --as alice --max-messages 2 >/dev/null
-$GM say capped --as alice one >/dev/null; $GM say capped --as alice two >/dev/null
-$GM say capped --as alice three 2>/dev/null && fail "cap not enforced"
+# --- needs-human: closes, frees, restarts with the human's input as round 2
+s A create db --as alice --goal "Choose a migration window" >/dev/null
+s B join db --as bob >/dev/null
+s B wait --settle 0.2 --timeout 10 >"$GM_HOME/b.out" & pb=$!
+sleep 1
+s B conclude --outcome needs-human --summary "x" 2>/dev/null && fail "non-chair concluded"
+s A conclude --outcome needs-human --summary "Is a Saturday outage OK?" >/dev/null
+wait $pb
+grep -q "MEETING OVER (needs-human)" "$GM_HOME/b.out" || fail "waiter not told about needs-human"
+grep -q "gm restart db" "$GM_HOME/b.out" || fail "no restart hint"
+s B join api --as bob 2>/dev/null && fail "joined a resolved meeting"
+s B create scratch --as bob --goal "free again?" >/dev/null || fail "bob not freed after needs-human"
+s B leave >/dev/null
+s B restart db --as bob --note "Human: Saturday 02:00 UTC is fine" >/dev/null
+s A join db --as alice >/dev/null
+s A history | grep -q "Human: Saturday" || fail "human note not carried into round 2"
+s A status | grep -q "round 2" || fail "not round 2"
+ok "needs-human frees sessions; restart opens round 2"
+
+# --- message budget expires the meeting
+s A say "a" >/dev/null
+s A leave >/dev/null; s B leave >/dev/null   # everyone left -> cancelled
+s A list | grep -q "db' round 2 \[cancelled\]" || fail "empty meeting not cancelled"
+s A create tiny --as alice --goal g --max-messages 2 >/dev/null
+s A say one >/dev/null
+s A say two | grep -q "MEETING OVER (expired)" || fail "budget not enforced"
+ok "message budget and empty-room cancel"
+
+# --- time box expires the meeting, even for an idle waiter
+s A create quick --as alice --goal g --minutes 0.03 >/dev/null
+s B join quick --as bob >/dev/null
+s B read >/dev/null
+s B wait --timeout 20 | grep -q "MEETING OVER (expired)" || fail "time box not enforced"
+ok "time box"
+
+# --- dead sessions drop out
+s A create live --as alice --goal g >/dev/null
+sh -c 'exit 0' & deadpid=$!; wait $deadpid
+CLAUDE_CODE_SESSION_ID=sess-ghost CLAUDE_PID=$deadpid python3 "$GMPY" join live --as ghost >/dev/null
+s A status | grep -q "ghost" && fail "dead session still listed"
+ok "dead sessions pruned"
+
+# --- concurrent posts keep ids unique and ordered
+s A conclude --outcome cancelled --summary done >/dev/null
+s A create load --as alice --goal g --max-messages 0 >/dev/null
+s B join load --as bob >/dev/null; s C join load --as carol >/dev/null
+for i in $(seq 1 20); do s B say "b$i" >/dev/null & s C say "c$i" >/dev/null & done; wait
+python3 - "$GM_HOME/load/log.jsonl" <<'PY' || fail "ids not unique/contiguous"
+import json,sys; ids=[json.loads(l)["id"] for l in open(sys.argv[1])]; assert ids==list(range(1,len(ids)+1)), ids
+PY
+n=$(s A read | grep -cE '^\[#[0-9]+ [0-9:]+\] (bob|carol):' || true); [ "$n" -eq 40 ] || fail "alice read $n of 40"
+ok "concurrency"
 echo "all tests passed"
