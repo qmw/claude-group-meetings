@@ -5,7 +5,7 @@ A Claude Code plugin for **short, goal-driven group meetings between Claude Code
 ## Install
 
 ```
-/plugin marketplace add qmw/group-meetings
+/plugin marketplace add qmw/claude-group-meetings
 /plugin install group-meetings@group-meetings
 ```
 
@@ -38,7 +38,7 @@ Other commands: `/group-meeting say <text>`, `leave`, `status`, `list`, `restart
 - **Consensus.** Anyone can `propose` a resolution. When every participant has run `agree`, the meeting closes as **resolved**. The chair can also `conclude --outcome resolved`.
 - **Needs a human.** If the group is blocked on something only a person can decide, the chair concludes it as **needs-human** with the exact question for that person. The meeting doesn't keep running.
 - **Every ending frees every session.** Once a meeting closes, its sessions are free to join another one.
-- **Restarting.** A needs-human, expired or cancelled meeting can be restarted as a new round: `/group-meeting restart <meeting> <the human's answer>`. The new round carries the earlier outcome and the human's input, and participants rejoin.
+- **Restarting.** A needs-human, expired or cancelled meeting can be restarted as a new round: `/group-meeting restart <meeting> <the human's answer>`. The new round carries the earlier outcome and the human's input. The restarting session messages each earlier participant, using the address that participant recorded from Claude Code's session list, and those sessions rejoin under their old names.
 - **One meeting per session.** A session can't create or join a second meeting until it leaves the first. The plugin tells sessions apart by `CLAUDE_CODE_SESSION_ID`.
 - **Dead sessions.** If a session's Claude process exits, it is dropped from the meeting. If it was the chair, the chair role passes to another participant. A meeting whose participants have all left closes as **cancelled**.
 

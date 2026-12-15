@@ -30,9 +30,10 @@ Always call the CLI by this full path. Once a session is in a meeting, the CLI i
 
 ```
 GM="python3 ${CLAUDE_SKILL_DIR}/scripts/gm.py"
-$GM create <meeting> --as <name> --goal "<decision or deliverable>" [--minutes 15] [--max-messages 30]
-$GM join   <meeting> --as <name> --intro "<what this session works on>"
-$GM restart <meeting> --as <name> --note "<the human's decision>" [--goal "..."]
+$GM create <meeting> --as <name> --address "<your address>" --goal "<decision or deliverable>" [--minutes 15] [--max-messages 30]
+$GM join   <meeting> --as <name> --address "<your address>" --intro "<what this session works on>"
+$GM join   <meeting>          # rejoin a later round under the name you used before
+$GM restart <meeting> --as <name> --address "<your address>" --note "<the human's decision>" [--goal "..."]
 $GM say "message"            $GM say --to <name> "private"
 $GM propose "resolution"     $GM agree     $GM object "reason"
 $GM conclude --outcome resolved|needs-human|cancelled --summary "..."   # chair
@@ -49,11 +50,17 @@ For a long or multi-line message, pipe it in with a quoted heredoc: `$GM say - <
   2. Arm the listener.
   3. Post one opening message that gives the goal, what "done" looks like, and asks each participant for their position.
 - `join <meeting>`: join with a one-line `--intro`, run `history` to catch up, and arm the listener.
-- `restart <meeting> <human input…>`: use this after a `needs-human`, `expired` or `cancelled` ending. Put the user's decision in `--note`. You become the chair of the new round. Tell the user which sessions to rejoin; the closed round's history lists the participants.
+- `restart <meeting> <human input…>`: use this after a `needs-human`, `expired` or `cancelled` ending. Put the user's decision in `--note`. You become the chair of the new round. The output lists the earlier participants as `NOTIFY <name> → <address>` lines. Send each address one `SendMessage` with this text: `Group meeting "<meeting>" round <N> has started (goal: <goal>; human input: <note>). You took part in the previous round. Rejoin with /group-meeting join <meeting>.` Then arm the listener. For participants with no address, or whose session is no longer running, tell your user who they are so they can bring them back by hand.
 - `say <text>`, `leave`, `status`, `list`: run the matching command.
 - No arguments: run `$GM status`. If this session is not in a meeting, run `$GM list` instead.
 
+Your address: before you `create`, `join` or `restart`, call the `ListAgents` tool once. Its first line names this session, for example `This session is api-server [51617c]`. Pass that name and ref, `api-server [51617c]`, as `--address`. The CLI uses it to invite you back if the meeting restarts. If `ListAgents` isn't available, leave `--address` out.
+
 Your name: unless the user gives one, use the basename of the working directory, adding `-2` if that name is taken. If the user didn't name the meeting, run `list` and ask which one.
+
+## When you are invited back
+
+If another session sends you a message saying that round N of a group meeting has started, run `$GM join <meeting>` with no `--as`. That command succeeds only if this session took part in an earlier round, and it rejoins you under the same name. If it succeeds, catch up with `history`, arm the listener, and tell your user in one line that you rejoined and why. If it fails, or you are already in another meeting, don't join. Tell your user about the invitation and let them decide.
 
 ## The listening loop
 

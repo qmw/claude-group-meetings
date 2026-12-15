@@ -282,10 +282,14 @@ def ensure_free(key: str, meeting: str) -> None:
         )
 
 
-def enter(d: Path, name: str, key: str, cursor: int) -> None:
+def enter(d: Path, name: str, key: str, cursor: int, address: str = "") -> None:
+    prev = read_json(member_path(d, name), {}) or {}
+    if not address and prev.get("session") == key:
+        address = prev.get("address", "")
     write_json(member_path(d, name), {
         "joined_at": now_iso(), "cursor": cursor, "active": True,
         "session": key, "pid": session_pid(), "cwd": os.getcwd(),
+        "round": meta_of(d).get("round", 1), "address": address,
     })
     write_json(reg_path(key), {"meeting": d.name, "name": name})
 
@@ -379,14 +383,30 @@ def cmd_create(a):
         msg = append(d, name, "system", f"{name} opened the meeting. GOAL: {a.goal}")
         meta["round_start_id"] = msg["id"]
         write_json(d / "meta.json", meta)
-        enter(d, name, key, msg["id"])
+        enter(d, name, key, msg["id"], a.address)
     print(describe(d))
     print(f"You are the chair, as {name!r}. Others join with:  /group-meeting join {a.meeting}")
 
 
+def previous_name(d: Path, key: str) -> str | None:
+    """The name this session used in an earlier round of the meeting."""
+    for n, m in members(d).items():
+        if m.get("session") == key:
+            return n
+    return None
+
+
 def cmd_join(a):
-    name = check_name("participant name", a.as_)
     d = require_meeting(a.meeting)
+    name = a.as_
+    if not name:
+        try:
+            name = previous_name(d, session_key(None))
+        except GMError:
+            name = None
+        if not name:
+            raise GMError("pass --as NAME (this session has not been in this meeting before)")
+    name = check_name("participant name", name)
     key = session_key(name)
     with locked():
         meta = refresh(d)
@@ -401,8 +421,10 @@ def cmd_join(a):
             print(describe(d))
             print(f"You are already in this meeting as {name!r}.")
             return
+        if existing and existing.get("session") != key and not a.as_:
+            raise GMError(f"the name {name!r} belongs to another session; pass --as NAME")
         log = read_log(d)
-        enter(d, name, key, log[-1]["id"] if log else 0)
+        enter(d, name, key, log[-1]["id"] if log else 0, a.address)
         append(d, name, "join", f"{name} joined" + (f" — {a.intro}" if a.intro else ""))
     print(describe(d))
     print(f"You are {name!r}. Catch up with `gm history`.")
@@ -546,6 +568,9 @@ def cmd_restart(a):
             raise GMError(f"meeting {meeting!r} was resolved; create a new meeting for a new goal")
         ensure_free(key, meeting)
         prev = meta.get("outcome") or {}
+        prev_round = meta.get("round", 1)
+        former = {n: m for n, m in members(d).items()
+                  if m.get("round", 1) == prev_round and m.get("session") != key}
         meta.update({
             "round": meta.get("round", 1) + 1, "status": OPEN, "chair": name, "proposal": None,
             "round_started_at": now_iso(),
@@ -564,8 +589,14 @@ def cmd_restart(a):
         msg = append(d, name, "system", text)
         meta["round_start_id"] = msg["id"]
         write_json(d / "meta.json", meta)
-        enter(d, name, key, msg["id"])
+        enter(d, name, key, msg["id"], a.address)
     print(describe(d))
+    if former:
+        print("Former participants to invite back (message each address; they rejoin with "
+              f"`/group-meeting join {meeting}`):")
+        for n, m in former.items():
+            alive = "" if pid_alive(m.get("pid")) else "  [session no longer running]"
+            print(f"  NOTIFY {n} → {m.get('address') or '(no address recorded; cwd ' + m.get('cwd', '?') + ')'}{alive}")
     print(f"You chair round {meta['round']} as {name!r}. Others rejoin with:  /group-meeting join {meeting}")
 
 
@@ -707,8 +738,12 @@ def build_parser() -> argparse.ArgumentParser:
     def opt_meeting(sp):
         sp.add_argument("--meeting", "-m", help="meeting name (default: the one this session is in)")
 
+    def addr(sp):
+        sp.add_argument("--address", default="",
+                        help="this session's messaging address as other sessions see it, e.g. 'api-server [51617c]'")
+
     sp = sub.add_parser("create", help="open a meeting with a goal; you chair it")
-    sp.add_argument("meeting"); who(sp, True)
+    sp.add_argument("meeting"); who(sp, True); addr(sp)
     sp.add_argument("--goal", required=True, help="what the meeting must decide or produce")
     sp.add_argument("--minutes", type=float, default=DEFAULT_MINUTES, help=f"time box per round (default {DEFAULT_MINUTES})")
     sp.add_argument("--max-messages", type=int, default=DEFAULT_MAX_MESSAGES,
@@ -716,12 +751,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_create)
 
     sp = sub.add_parser("join", help="join an open meeting")
-    sp.add_argument("meeting"); who(sp, True)
+    sp.add_argument("meeting"); who(sp); addr(sp)
     sp.add_argument("--intro", default="", help="one line: what this session works on")
     sp.set_defaults(func=cmd_join)
 
     sp = sub.add_parser("restart", help="open a new round of a meeting that needed a human, expired or was cancelled")
-    sp.add_argument("meeting"); who(sp, True)
+    sp.add_argument("meeting"); who(sp, True); addr(sp)
     sp.add_argument("--note", default="", help="the human's decision or input for the new round")
     sp.add_argument("--goal", default="", help="replace the goal")
     sp.add_argument("--minutes", type=float, default=0)

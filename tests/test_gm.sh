@@ -56,7 +56,10 @@ ok "consensus resolves and frees sessions"
 
 # --- needs-human: closes, frees, restarts with the human's input as round 2
 s A create db --as alice --goal "Choose a migration window" >/dev/null
-s B join db --as bob >/dev/null
+s B join db --as bob --address "bob-session [b0b000]" >/dev/null
+s C join db --as carol >/dev/null
+s C leave >/dev/null   # left during round 1: still invited back
+s B read >/dev/null
 s B wait --settle 0.2 --timeout 10 >"$GM_HOME/b.out" & pb=$!
 sleep 1
 s B conclude --outcome needs-human --summary "x" 2>/dev/null && fail "non-chair concluded"
@@ -67,16 +70,25 @@ grep -q "gm restart db" "$GM_HOME/b.out" || fail "no restart hint"
 s B join api --as bob 2>/dev/null && fail "joined a resolved meeting"
 s B create scratch --as bob --goal "free again?" >/dev/null || fail "bob not freed after needs-human"
 s B leave >/dev/null
-s B restart db --as bob --note "Human: Saturday 02:00 UTC is fine" >/dev/null
-s A join db --as alice >/dev/null
+s B restart db --as bob --note "Human: Saturday 02:00 UTC is fine" >"$GM_HOME/r.out"
+grep -q "NOTIFY alice → (no address" "$GM_HOME/r.out" || fail "alice not listed for re-invite"
+grep -q "NOTIFY carol" "$GM_HOME/r.out" || fail "carol not listed for re-invite"
+grep -q "NOTIFY bob" "$GM_HOME/r.out" && fail "restarter listed itself"
+s A join db >/dev/null || fail "rejoin without --as failed"
+s D join db 2>/dev/null && fail "new session joined without a name"
 s A history | grep -q "Human: Saturday" || fail "human note not carried into round 2"
 s A status | grep -q "round 2" || fail "not round 2"
-ok "needs-human frees sessions; restart opens round 2"
+s A leave >/dev/null; s A join db >/dev/null
+s A conclude --force --outcome needs-human --summary again >/dev/null
+s A restart db --as alice >"$GM_HOME/r.out"
+grep -q "NOTIFY bob → bob-session \[b0b000\]" "$GM_HOME/r.out" || fail "bob's address not listed"
+s B join db >/dev/null
+ok "needs-human frees sessions; restart opens round 2 and lists who to re-invite"
 
 # --- message budget expires the meeting
 s A say "a" >/dev/null
 s A leave >/dev/null; s B leave >/dev/null   # everyone left -> cancelled
-s A list | grep -q "db' round 2 \[cancelled\]" || fail "empty meeting not cancelled"
+s A list | grep -q "db' round 3 \[cancelled\]" || fail "empty meeting not cancelled"
 s A create tiny --as alice --goal g --max-messages 2 >/dev/null
 s A say one >/dev/null
 s A say two | grep -q "MEETING OVER (expired)" || fail "budget not enforced"
