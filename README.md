@@ -35,7 +35,7 @@ Other commands: `/group-meeting say <text>`, `leave`, `status`, `list`, `restart
 
 - **A goal is required.** You can't create a meeting without `--goal`.
 - **Time box.** Each round lasts 15 minutes and allows 30 messages by default (`--minutes`, `--max-messages`). When either runs out, the meeting closes as **expired**.
-- **Consensus.** Anyone can `propose` a resolution. When every participant has run `agree`, the meeting closes as **resolved**. The chair can also `conclude --outcome resolved`.
+- **Consensus.** Anyone can `propose` a resolution. When every participant has run `agree`, the meeting closes as **resolved**. It takes at least two participants, and in a restarted round everyone invited back must have rejoined or run `gm decline` first. The chair can also `conclude --outcome resolved`.
 - **Needs a human.** If the group is blocked on something only a person can decide, the chair concludes it as **needs-human** with the exact question for that person. The meeting doesn't keep running.
 - **Every ending frees every session.** Once a meeting closes, its sessions are free to join another one.
 - **Restarting.** A needs-human, expired or cancelled meeting can be restarted as a new round: `/group-meeting restart <meeting> <the human's answer>`. The new round carries the earlier outcome and the human's input. The restarting session messages each earlier participant, using the address that participant recorded from Claude Code's session list, and those sessions rejoin under their old names.

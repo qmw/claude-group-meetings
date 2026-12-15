@@ -85,10 +85,32 @@ grep -q "NOTIFY bob → bob-session \[b0b000\]" "$GM_HOME/r.out" || fail "bob's 
 s B join db >/dev/null
 ok "needs-human frees sessions; restart opens round 2 and lists who to re-invite"
 
+# --- quorum: no consensus of one; restarted rounds wait for invitees
+s A conclude --outcome needs-human --summary "q" >/dev/null   # alice chairs round 3 (bob, alice in it)
+s C create solo --as carol --goal g >/dev/null
+s C propose "just me" >/dev/null
+s C status | grep -q "\[open\]" || fail "consensus of one resolved"
+s C conclude --outcome cancelled --summary x >/dev/null
+s A restart db --as alice --note "go" >/dev/null       # round 4, invites bob
+s A propose "do it" | grep -q "proposal" || fail "propose failed"
+s A status | grep -q "waiting for invited participants to rejoin or decline: bob" || fail "invitee not pending"
+s A status | grep -q "\[open\]" || fail "resolved before invitee rejoined"
+s B join db >/dev/null
+s A status | grep -q "\[open\]" || fail "resolved before invitee agreed"
+s B agree | grep -q "MEETING OVER (resolved)" || fail "did not resolve once invitee agreed"
+s A create db2 --as alice --goal g >/dev/null; s B join db2 --as bob >/dev/null; s C join db2 --as carol >/dev/null
+s A conclude --outcome needs-human --summary q >/dev/null
+s A restart db2 --as alice >/dev/null                  # invites bob, carol
+s B decline db2 --reason "busy" >/dev/null || fail "decline failed"
+s C join db2 >/dev/null
+s A propose "ok" >/dev/null
+s C agree | grep -q "MEETING OVER (resolved)" || fail "declined invitee still blocked consensus"
+ok "quorum: no solo consensus; restart waits for invitees; decline"
+
 # --- message budget expires the meeting
-s A say "a" >/dev/null
+s A create room --as alice --goal g >/dev/null; s B join room --as bob >/dev/null
 s A leave >/dev/null; s B leave >/dev/null   # everyone left -> cancelled
-s A list | grep -q "db' round 3 \[cancelled\]" || fail "empty meeting not cancelled"
+s A list | grep -q "room' round 1 \[cancelled\]" || fail "empty meeting not cancelled"
 s A create tiny --as alice --goal g --max-messages 2 >/dev/null
 s A say one >/dev/null
 s A say two | grep -q "MEETING OVER (expired)" || fail "budget not enforced"

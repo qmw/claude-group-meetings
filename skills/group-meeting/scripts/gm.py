@@ -252,12 +252,28 @@ def refresh(d: Path) -> dict:
         append(d, "gm", "system", f"{meta['chair']} is now the chair")
     if time_left(meta) <= 0:
         return close(d, meta, "expired", f"time box of {meta.get('max_minutes')} min used up without a resolution", "gm")
+    gone = [n for n in pending_invitees(d, meta)
+            if not pid_alive((read_json(member_path(d, n), {}) or {}).get("pid"))]
+    if gone:
+        meta["expected"] = [n for n in meta.get("expected", []) if n not in gone]
+        write_json(d / "meta.json", meta)
+        append(d, "gm", "system", f"no longer waiting for {', '.join(gone)} (session ended)")
+        meta = check_consensus(d, meta)
     return meta
 
 
+def pending_invitees(d: Path, meta: dict) -> list[str]:
+    """Invited participants of a restarted round who have not joined, declined or gone away yet."""
+    active = active_members(d)
+    return [n for n in meta.get("expected", []) if n not in active]
+
+
 def check_consensus(d: Path, meta: dict) -> dict:
+    """A proposal passes when every participant agrees, there are at least two of them,
+    and nobody invited to this round is still on their way."""
     prop = meta.get("proposal")
-    if prop and set(active_members(d)) <= set(prop["agreed"]):
+    active = set(active_members(d))
+    if prop and len(active) >= 2 and active <= set(prop["agreed"]) and not pending_invitees(d, meta):
         return close(d, meta, "resolved", f"consensus on proposal #{prop['id']}: {prop['text']}", prop["by"])
     return meta
 
@@ -332,6 +348,8 @@ def describe(d: Path) -> str:
     if prop:
         waiting = sorted(set(active_members(d)) - set(prop["agreed"]))
         lines.append(f"open proposal #{prop['id']} by {prop['by']}: {prop['text']}  (waiting on: {', '.join(waiting)})")
+    if meta.get("status") == OPEN and pending_invitees(d, meta):
+        lines.append(f"waiting for invited participants to rejoin or decline: {', '.join(pending_invitees(d, meta))}")
     if meta.get("status") != OPEN and meta.get("outcome"):
         lines.append(f"outcome: {meta['outcome']['status']} — {meta['outcome']['summary']}")
     return "\n".join(lines)
@@ -443,6 +461,8 @@ def cmd_leave(a):
         append(d, name, "leave", f"{name} left")
         if meta.get("proposal") and name in meta["proposal"]["agreed"]:
             meta["proposal"]["agreed"].remove(name)
+        if name in meta.get("expected", []):
+            meta["expected"].remove(name)
         write_json(d / "meta.json", meta)
         meta = refresh(d)  # may hand over the chair or cancel the meeting
         if meta.get("status") == OPEN:
@@ -498,7 +518,8 @@ def cmd_propose(a):
         meta = check_consensus(d, meta)
         if meta.get("status") == OPEN and said_this_round(d, meta) >= meta.get("max_messages", 0) > 0:
             close(d, meta, "expired", f"message budget of {meta['max_messages']} used up without a resolution", "gm")
-    print(f"proposal #{msg['id']} posted; it passes when every participant runs `gm agree`.")
+    print(f"proposal #{msg['id']} posted; it passes when every participant (at least two, "
+          "including any invited back to this round) runs `gm agree`.")
     if meta_of(d).get("status") != OPEN:
         print(closed_notice(d))
 
@@ -520,7 +541,9 @@ def cmd_agree(a):
     if meta.get("status") == "resolved":
         print(closed_notice(d))
     else:
-        waiting = sorted(set(active_members(d)) - set(meta["proposal"]["agreed"]))
+        waiting = sorted(set(active_members(d)) - set(meta["proposal"]["agreed"])) + pending_invitees(d, meta)
+        if len(active_members(d)) < 2:
+            waiting.append("at least one more participant")
         print(f"agreed to #{prop['id']}; still waiting on: {', '.join(waiting)}")
 
 
@@ -541,6 +564,21 @@ def cmd_object(a):
     print(f"objection #{msg['id']} posted.")
     if meta_of(d).get("status") != OPEN:
         print(closed_notice(d))
+
+
+def cmd_decline(a):
+    d = require_meeting(a.meeting)
+    key = session_key(a.as_)
+    with locked():
+        meta = refresh(d)
+        name = a.as_ or previous_name(d, key)
+        if not name or name not in meta.get("expected", []):
+            raise GMError(f"this session was not invited back to meeting {a.meeting!r}")
+        meta["expected"].remove(name)
+        write_json(d / "meta.json", meta)
+        append(d, name, "leave", f"{name} declined to rejoin" + (f": {a.reason}" if a.reason else ""))
+        check_consensus(d, meta)
+    print(f"declined; the meeting no longer waits for {name}.")
 
 
 def cmd_conclude(a):
@@ -581,11 +619,14 @@ def cmd_restart(a):
             meta["goal"] = a.goal
         meta["deadline"] = time.time() + meta["max_minutes"] * 60
         meta.pop("outcome", None)
+        meta["expected"] = [n for n, m in former.items() if pid_alive(m.get("pid"))]
         write_json(d / "meta.json", meta)
         text = (f"ROUND {meta['round']} opened by {name}. GOAL: {meta['goal']}\n"
                 f"Previous round ended {prev.get('status')}: {prev.get('summary')}")
         if a.note:
             text += f"\nHuman input: {a.note}"
+        if meta["expected"]:
+            text += f"\nInvited back: {', '.join(meta['expected'])}. Proposals cannot pass until each has rejoined or declined."
         msg = append(d, name, "system", text)
         meta["round_start_id"] = msg["id"]
         write_json(d / "meta.json", meta)
@@ -772,6 +813,11 @@ def build_parser() -> argparse.ArgumentParser:
         if cmd == "say":
             sp.add_argument("--to", metavar="NAME", help="private message to one participant")
         sp.set_defaults(func=func)
+
+    sp = sub.add_parser("decline", help="decline an invitation back to a restarted meeting")
+    sp.add_argument("meeting"); who(sp)
+    sp.add_argument("--reason", default="")
+    sp.set_defaults(func=cmd_decline)
 
     sp = sub.add_parser("agree", help="agree to the open proposal")
     opt_meeting(sp); who(sp)
