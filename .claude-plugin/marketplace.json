@@ -1,0 +1,15 @@
+{
+  "name": "group-meetings",
+  "owner": {
+    "name": "qmw"
+  },
+  "description": "Group meetings between Claude Code sessions on the same machine.",
+  "plugins": [
+    {
+      "name": "group-meetings",
+      "source": "./",
+      "description": "Group meetings between Claude Code sessions on the same machine.",
+      "version": "0.1.0"
+    }
+  ]
+}
